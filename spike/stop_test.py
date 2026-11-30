@@ -1912,6 +1912,72 @@ with TestClient(s.app, base_url="http://127.0.0.1:8790") as c:
             s.herdr, s.list_agents = real_herdr40, real_agents
         check("停止の回数の無い・読めない合図の指示は、停止をまたいだものとして送らない",
               ([k for k in range(4) if any(f"回数の無い合図の指示{k}" in x for x in prompts40)], any("送っていません" in x for t, x in got40)), ([], True))
+        # 次の発言の合図・合図の無い頭と文字を読んだら、前の指示の取り消しより前に、確定待ちの受け付けに数える（その間は承認のキー・閉じるを始めない。codex-review fad5695）
+        check("（前提）前の試験の直接の指示が片づいている（読んだその場の数え）", wait_idle(), True)
+        seen41 = []
+        real_drop41 = s.drop_pending
+
+        def spy_drop41(d):
+            if d.get("key") == "dummy41":
+                seen41.append(s.PENDING["admit"])  # 取り消しの処理の中で、確定待ちに数えられているか
+                with d["lock"]:
+                    d["dropped"] = True
+                s.DIRECT_PENDING.pop("dummy41", None)
+                return
+            return real_drop41(d)
+
+        def dummy41():
+            s.DIRECT_PENDING["dummy41"] = {"key": "dummy41", "sent": False, "dropped": False, "handed": False, "lock": threading.Lock(), "acc": None, "notify": lambda: None}
+
+        s.drop_pending = spy_drop41
+        real_tr41 = s.transcribe
+        s.transcribe = lambda audio, filename: ""
+        try:
+            with c.websocket_connect("/ws", headers={"host": "127.0.0.1:8790"}) as wa:
+                wa.send_text(json.dumps({"type": "hello", "speaker": 0, "win": "winpre0001"}))
+                dummy41()
+                wa.send_text(json.dumps({"type": "begin", "b": 1, "pane": hm.HERMES_PANE, "hid": -1, "sg": s.STOP_GEN["n"]}))  # 合図
+                time.sleep(0.3)
+                dummy41()
+                wa.send_text(json.dumps({"type": "turn", "pane": hm.HERMES_PANE, "speaker": 0, "filename": "a.webm"}))  # 合図の無い頭
+                wa.send_bytes(b"0" * 4000)
+                time.sleep(0.5)
+                dummy41()
+                wa.send_text(json.dumps({"type": "text", "text": "合図の無い文字", "pane": "w9:p2", "speaker": 0}))  # 合図の無い文字
+                time.sleep(0.5)
+        finally:
+            s.drop_pending, s.transcribe = real_drop41, real_tr41
+            s.DIRECT_PENDING.pop("dummy41", None)
+        check("合図・合図の無い頭と文字を読んだら、前の指示の取り消しより前に、確定待ちの受け付けに数える", [n >= 1 for n in seen41], [True, True, True])
+        # 報告の読み上げは、本文を配る前から停止の対象にする（配る間に止めたら、読み上げを始めない。codex-review fad5695）
+        spoke42 = []
+
+        class RingClient42:
+            async def send(self, **m):
+                pass
+
+        class SlowClient42:
+            async def send(self, **m):  # 別の窓へ本文を送る間に、どこかの画面で止めた（停止は報告の読み上げの印を立てる）
+                for ev in list(s.REPORT_SPEECH):
+                    ev.set()
+
+        real_clients42, real_ring42, real_speak42 = set(s.CLIENTS), s.ring_targets, s.speak_to
+        ring42 = RingClient42()
+
+        async def spy_speak42(clients, text, cancel, plain=False):
+            spoke42.append(text)
+
+        try:
+            s.CLIENTS.clear()
+            s.CLIENTS.update([ring42, SlowClient42()])
+            s.ring_targets = lambda cl: [x for x in cl if x is ring42]
+            s.speak_to = spy_speak42
+            asyncio.run(s.deliver_report({"type": "reply", "text": "報告の本文"}, "報告の本文"))
+        finally:
+            s.CLIENTS.clear()
+            s.CLIENTS.update(real_clients42)
+            s.ring_targets, s.speak_to = real_ring42, real_speak42
+        check("報告の本文を配る間に止めたら、読み上げを始めない", (spoke42, len(s.REPORT_SPEECH)), ([], 0))
         # 指示の送りの、確定待ちの停止の上限は、鍵を取る前から数える（ほかの操作が鍵を長く持っていても、上限で送らずに返る。codex-review 31c9e1c）
         dl_started = []
         real_popen5 = s.subprocess.Popen
