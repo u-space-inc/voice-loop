@@ -257,13 +257,18 @@ async def invalidating(kind: str, order: asyncio.Lock | None = None):
 
 
 @contextlib.contextmanager
-def pre_admit():
+def pre_admit(accept: bool = False):
     """次の発言を読んだその場から、受け付けを確定するまで、確定待ちの受け付けに数える（取り消しの処理の前から。その間は、前の発言で
-    承認のキー・閉じるを始めない。codex-review fad5695）。受け付けの確定（invalidating）も数えるので、重なっても数が残るだけ。"""
+    承認のキー・閉じるを始めない。codex-review fad5695）。受け付けの確定（invalidating）も数えるので、重なっても数が残るだけ。
+    accept なら、どこかの画面の発言を受け付けた回数も同じ鍵の中で進め、進めた値を渡す（ハブ以外への指示の送信の確定は、この鍵の中で回数を見る。
+    数えてから取り消すまでの間に、前の指示を送ると決めさせない。codex-review 7d4ea62）"""
     with PENDING_LOCK:
         PENDING["admit"] += 1
+        if accept:
+            ACCEPT["n"] += 1
+        acc = ACCEPT["n"] if accept else None
     try:
-        yield
+        yield acc
     finally:
         with PENDING_LOCK:
             PENDING["admit"] -= 1
@@ -4119,7 +4124,7 @@ async def ws(sock: WebSocket):
             direct_turn["d"] = None
             drop_pending(d)
         if everywhere:  # 次の発言を受け付けた。ほかの画面の、まだ送っていない前の指示も（本体が受け取った順で前のもの）、送らずに元の画面に知らせる（codex-review c30584e）
-            ACCEPT["n"] += 1  # まだ指示になっていない前の発言（聞き取りの間など）は、指示を作るときにこの回数で見分ける（codex-review 7bded3f）
+            # 回数は読んだその場で進めてある（pre_admit）。まだ指示になっていない前の発言（聞き取りの間など）は、指示を作るときにその回数で見分ける（codex-review 7bded3f）
             for o in list(DIRECT_PENDING.values()):
                 drop_pending(o)
 
@@ -4257,19 +4262,19 @@ async def ws(sock: WebSocket):
                     # 言った「はい」が前の問いを使わないように（a2a 4135f4c2 の 2 回目）。そのときの停止の回数も控える（届くまでに止めたかを見る）
                     b = d.get("b")
                     if isinstance(b, int) and not isinstance(b, bool):
-                        with pre_admit():  # 読んだその場で確定待ちに数える（取り消しの処理の前から。承認のキー・閉じるを始めさせない。codex-review fad5695）
-                            stop_now = STOP_GEN["n"]
-                            sg = d.get("sg")  # 画面が発言を始めたときに知っていた停止の回数。最新でなければ、その回数を開始値にする（停止をまたいだと見分ける）
-                            if isinstance(sg, int) and not isinstance(sg, bool) and sg >= 0:
-                                stop_now = min(stop_now, sg)
-                            else:  # 回数の無い・読めない合図は、止める前に始めたかを確かめられない。停止をまたいだものとして扱う（「止めました」のあとに送らない。codex-review a5e9c68）
-                                stop_now = -1
-                            if stopped_in_block():  # 聞き取りで受信が止まっていた間に届いていたかもしれない合図。その間に止めていたら、止まり始めた時点のものにする
-                                stop_now = min(stop_now, blocked["stop"])
+                        stop_now = STOP_GEN["n"]
+                        sg = d.get("sg")  # 画面が発言を始めたときに知っていた停止の回数。最新でなければ、その回数を開始値にする（停止をまたいだと見分ける）
+                        if isinstance(sg, int) and not isinstance(sg, bool) and sg >= 0:
+                            stop_now = min(stop_now, sg)
+                        else:  # 回数の無い・読めない合図は、止める前に始めたかを確かめられない。停止をまたいだものとして扱う（「止めました」のあとに送らない。codex-review a5e9c68）
+                            stop_now = -1
+                        if stopped_in_block():  # 聞き取りで受信が止まっていた間に届いていたかもしれない合図。その間に止めていたら、止まり始めた時点のものにする
+                            stop_now = min(stop_now, blocked["stop"])
+                        with pre_admit(stop_now == STOP_GEN["n"]) as acc_new:  # 読んだその場で確定待ちに数える（取り消しの処理の前から。承認のキー・閉じるを始めさせない。codex-review fad5695）
                             # 停止をまたいだ合図（止める前に始めた発言。あとで捨てる）は、ほかの画面の新しい指示を取り消さず、受け付けの回数も進めない
                             # （この画面の前の指示は取り消す。codex-review 289b4ec）
-                            drop_direct(everywhere=stop_now == STOP_GEN["n"])
-                            acc_now = ACCEPT["n"]  # 受け付けの回数は、鍵を待つ前に控える（待つ間に受けたほかの画面の発言の回数にしない。codex-review 373435a）
+                            drop_direct(everywhere=acc_new is not None)
+                            acc_now = ACCEPT["n"] if acc_new is None else acc_new  # 受け付けの回数は、鍵を待つ前に控える（待つ間に受けたほかの画面の発言の回数にしない。codex-review 373435a）
                             adm = await admit_async(heard_seen(d))
                             if d.get("pane"):  # 宛先が分かるときだけ（ハブ以外宛てなら前の問いを消す）
                                 left_hub(str(d["pane"]))
@@ -4292,7 +4297,7 @@ async def ws(sock: WebSocket):
                     continue
                 pending = d  # {"type":"turn", pane, speaker, filename} → 次のバイナリが音声
                 if d["type"] == "turn":  # 声の発言の頭が届いた。受け付けの番号はここで取る（聞き取りの間に届いた前の往復の返事を、聞いた文にしない）
-                    with pre_admit():  # 読んだその場で確定待ちに数える（合図の無い頭は、ここが受け付け。codex-review fad5695）
+                    with pre_admit(d.get("begin") is None) as acc_new:  # 読んだその場で確定待ちに数える（合図の無い頭は、ここが受け付け。codex-review fad5695）
                         crossed, adm, legacy = take_begin(d)
                         sg0 = STOP_GEN["n"]  # 受け付けの鍵を待つ前に、停止の回数を控える（待つ間に止めたら、この発言のハブ以外への指示は送らない。codex-review 31c9e1c）
                         # 次の発言を読んだ。この画面の前の、まだ送っていないハブ以外への指示は、鍵を待つ前に送らずに知らせる（codex-review c72fbbe・31c9e1c）。
@@ -4300,7 +4305,7 @@ async def ws(sock: WebSocket):
                         # 頭で、合図のあとに受けたほかの画面の新しい指示を取り消さない（codex-review c30584e・a592e9a）
                         drop_direct(everywhere=legacy, before=None if legacy else d.get("_acc"))
                         if legacy:
-                            d["_acc"] = ACCEPT["n"]
+                            d["_acc"] = acc_new
                         pending = {**d, "_admitted": adm if adm is not None else await admit_async(heard_seen(d)), "_via": "device" if client.kind == "device" else "",
                                    # 受け付けの鍵を待つ間に止めたら、停止をまたいだ発言にする（ハブへの「はい」でも、承認に答える・閉じるに使わない）
                                    "_stopgen": sg0, "_crossed": crossed or STOP_GEN["n"] != sg0, "_legacy": legacy,
@@ -4310,12 +4315,12 @@ async def ws(sock: WebSocket):
                         if legacy:  # 合図のある発言は、合図を受けたときにハブの前の問いを消し済み。遅れて届いた頭で、あとの新しい問いを消さない（codex-review 52a66a0）
                             left_hub(str(d.get("pane", "")))
                 if d["type"] == "text":
-                    with pre_admit():  # 読んだその場で確定待ちに数える（合図の無い文字は、ここが受け付け。codex-review fad5695）
+                    with pre_admit(d.get("begin") is None) as acc_new:  # 読んだその場で確定待ちに数える（合図の無い文字は、ここが受け付け。codex-review fad5695）
                         crossed, adm, legacy = take_begin(d)  # 合図があれば、受け付けは合図を受けたときのもの（前の問いの取り消しも済んでいる）
                         sg0 = STOP_GEN["n"]  # 受け付けの鍵を待つ前に、停止の回数を控える（待つ間に止めたら、この発言のハブ以外への指示は送らない。codex-review 31c9e1c）
                         if legacy:  # 合図の無い文字の発言。受け付けはここ。前の、まだ送っていないハブ以外への指示は（ほかの画面のも）、鍵を待つ前に送らずに知らせる
                             drop_direct(everywhere=True)  # ハブの有無にかかわらず（ハブの台帳への登録とは分ける。codex-review 31c9e1c・c30584e・7bded3f）
-                            d["_acc"] = ACCEPT["n"]
+                            d["_acc"] = acc_new
                         if adm is None and HUB.on():  # 合図の無い文字の発言（合図の番号が分からないものも）。ハブの受け付けはここで（鍵の空きを、イベントループを止めずに待つ）
                             drop_direct()  # この画面の前の、まだ送っていない指示（合図の番号が分からない文字の分。ほかの画面の新しい指示は取り消さない）
                             adm = await admit_async(heard_seen(d))

@@ -2189,7 +2189,10 @@ function connect() {
     else if (m.type === 'stopped') { // 届いた印は、本体が止めたと返してから（codex-review 44b3c2e）
       // scope=talk: 話し始めるときに再生だけを止めた返事（表示は変えない）。n: 停止の番号。いまの発言を始める前の停止への返事なら、
       // 返事が遅れて届いても「止めました」と出さず、顔も再生も変えない（新しい発言は止めていない。codex-review 6096e1d・dad00a5・f73d1be）
-      if (m.unsure && m.scope !== 'talk' && typeof m.n === 'number' && m.n <= utterStops) { faceAckWait = false; setStatus(UNSURE_STOP); } // 次の発言を始めたあとに届いても、確かめの頼みは出す（表示のほかは変えない。codex-review 9d641dc）
+      // 続けて止めたときは、最後に送った停止への返事だけで結果を出す（前の停止の返事で「止めました」と出さない。確かめの頼みは出す。codex-review 7d4ea62）
+      const older = latestStop !== null && typeof m.n === 'number' && m.n < latestStop;
+      if (older && m.n > utterStops && m.scope !== 'talk') { if (m.unsure) setStatus(UNSURE_STOP); }
+      else if (m.unsure && m.scope !== 'talk' && typeof m.n === 'number' && m.n <= utterStops) { faceAckWait = false; setStatus(UNSURE_STOP); } // 次の発言を始めたあとに届いても、確かめの頼みは出す（表示のほかは変えない。codex-review 9d641dc）
       else if (m.scope === 'talk' || (typeof m.n === 'number' && m.n <= utterStops)) faceAckWait = false;
       else if (m.unsure) { stopPlayback(); setStatus(UNSURE_STOP); faceAckWait = false; } // 届いた印は光らせない
       else { stopPlayback(); setStatus('止めました'); if (faceAckWait) { faceAckWait = false; faceAck(); } }
@@ -2221,6 +2224,7 @@ let recPending = false;  // 録音を始めている途中（マイクの許可�
 // 「停止」を押した回数。録音は、始めたときの回数と顔の表示を、録音ごとに控える（あとの録音に上書きされない）。停止を押した・顔の表示を
 // 切り替えたら、その録音は送らずに捨てる（「止めました」と出したあとの次のタップで送らない。顔で録った声を画面からの発言として送らない。a2a 3752b7a5）
 let recStops = 0;
+let latestStop = null; // この画面からこの接続で最後に送った停止の番号
 let utterStops = 0; // いまの発言（録音・文字）を始めたときの停止の回数（本体の「止めた」が、その発言より前の停止への返事かを見分ける）
 // 発言を始めた（送るを押した・録り終えた）合図。本体はそのときの停止の回数を控え、発言が届くまで（添付を送る間・声の本体を用意する間）に
 // どこかの画面で止めていたら、その発言では承認に答えない・閉じない（ハブ以外への指示なら送らない。codex-review c72fbbe）
@@ -2327,7 +2331,7 @@ $('stop').onclick = () => {
   recStops++; if (rec && rec.state === 'recording') stopRec(); // 録音中・録音を始めている途中の声は、送らずに捨てる
   asks.forEach(item => { if (item.armed) disarm(item); }); // 取り消しにくい問いの「もう一度押すと」は、押した時点で戻す（停止の回数の知らせを待たない。codex-review 6bbb510）
   // 手元の再生はすぐ止め、「止めました」は本体が止めたと返してから（届いたか分からないまま、止まったように見せない。codex-review 44b3c2e）
-  if (linked()) ws.send(JSON.stringify({ type: 'stop', n: recStops })); stopPlayback(); setStatus(linked() ? '止めています…' : UNREACHABLE);
+  if (linked()) { latestStop = recStops; ws.send(JSON.stringify({ type: 'stop', n: latestStop })); } stopPlayback(); setStatus(linked() ? '止めています…' : UNREACHABLE);
 };
 // 文字の欄は、行の数に合わせて伸びる（上限は CSS の max-height。超えたら欄の中で送る）
 const fitTyped = () => { const el = $('typed'); el.style.height = 'auto'; el.style.height = (el.scrollHeight + 2) + 'px'; };

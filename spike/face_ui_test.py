@@ -644,6 +644,16 @@ with sync_playwright() as pw:
     fresh = stopped_case("{ type: 'stopped', n: utterStops + 1 }")
     check("止めた: 次の発言を始める前の停止・話し始めるときの停止への返事では変えず、発言を始めたあとの停止への返事なら止めました",
           (stale, talkonly, fresh), (("目印", "think"), ("目印", "think"), ("止めました", "idle")))
+    # 続けて 2 回止めたら、1 回目の停止への返事では「止めました」と出さず、2 回目の返事で出す（codex-review 7d4ea62）
+    twice = pg.evaluate("""() => {
+      const real = ws.send, sent = [], text = () => document.getElementById('statusText').textContent;
+      ws.send = t => { const m = JSON.parse(t); if (m.type === 'stop') sent.push(m.n); };
+      $('stop').onclick(); $('stop').onclick(); ws.send = real;
+      const reply = m => { ws.onmessage({ data: JSON.stringify({ type: 'stopped', ...m }), target: ws }); return text(); };
+      return [sent[1] > sent[0], reply({ n: sent[0] }), reply({ n: sent[0], unsure: true }).includes('確かめられませんでした'), reply({ n: sent[1] })];
+    }""")
+    check("続けて止めた: 前の停止への返事では結果を出さず（確かめの頼みは出す）、最後の停止への返事で止めましたと出す",
+          twice, [True, "止めています…", True, "止めました"])
     pg.evaluate("face('idle')")
     # 再生にタップが要るとき（報告を聞くだけの使い方）のタップでも、画面を消さない許可を頼む
     pg.goto(BASE + "/?face")
