@@ -1758,6 +1758,13 @@ async def tell_stop_gen(n: int):
             await asyncio.wait_for(c.send(type="stopgen", n=n), 5)
 
 
+async def resend_stop_gen(client: Client):
+    """いまの停止の回数を、1 つの画面に知らせ直す。止めたときの知らせを取り逃した画面（接続は生きている）は、古い回数で発言を始め続けて断られる。
+    断るたびに返し、次の発言から届くようにする（断った発言は通さない。codex-review 50f6c89）。"""
+    with contextlib.suppress(Exception):
+        await asyncio.wait_for(client.send(type="stopgen", n=STOP_GEN["n"]), 5)
+
+
 async def tell_window(win: str, **msg):
     """窓の印 win の画面に知らせる（つなぎ直した画面にも）。どの画面もつながっていなければ控え、次に名乗ったときに届ける。"""
     sent = False
@@ -3459,8 +3466,8 @@ async def _answer(body: dict):
     sg0 = body.get("sg")
     if type(sg0) is not int or sg0 < 0:  # 更新前の画面は old_page を知らないので、案内を why で添える（codex-review e9c4f46）
         return JSONResponse({"ok": False, "reason": "old_page", "why": "この画面は古い版です。読み込み直してから押してください"})
-    if STOP_GEN["n"] != sg0:
-        return JSONResponse({"ok": False, "reason": "stopped"})
+    if STOP_GEN["n"] != sg0:  # いまの回数を返す（停止の知らせを取り逃した画面のボタンが、断られ続けないように。codex-review 50f6c89）
+        return JSONResponse({"ok": False, "reason": "stopped", "stopgen": STOP_GEN["n"]})
     a, asked = await asyncio.to_thread(_asked, pane, key)
     if asked["kind"] in ("gone", "none", "unreadable", "trust"):
         return JSONResponse({"ok": False, "reason": asked["kind"]})
@@ -4270,6 +4277,10 @@ async def ws(sock: WebSocket):
                             stop_now = -1
                         if stopped_in_block():  # 聞き取りで受信が止まっていた間に届いていたかもしれない合図。その間に止めていたら、止まり始めた時点のものにする
                             stop_now = min(stop_now, blocked["stop"])
+                        if stop_now != STOP_GEN["n"]:  # 画面が最新の停止を知らない。いまの回数を返す（送るのは別の仕事で。遅い画面に受信を待たせない）
+                            task = asyncio.create_task(resend_stop_gen(client))
+                            _tasks.add(task)
+                            task.add_done_callback(_tasks.discard)
                         with pre_admit(stop_now == STOP_GEN["n"]) as acc_new:  # 読んだその場で確定待ちに数える（取り消しの処理の前から。承認のキー・閉じるを始めさせない。codex-review fad5695）
                             # 停止をまたいだ合図（止める前に始めた発言。あとで捨てる）は、ほかの画面の新しい指示を取り消さず、受け付けの回数も進めない
                             # （この画面の前の指示は取り消す。codex-review 289b4ec）

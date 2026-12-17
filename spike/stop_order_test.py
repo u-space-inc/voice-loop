@@ -97,6 +97,78 @@ class StopOrderTest(unittest.TestCase):
                 self.assertEqual(notice["b"], 1)
                 self.assertIn("送っていません", notice["text"])
 
+    def test_screen_that_missed_a_stop_recovers_on_its_next_utterance(self):
+        """停止の知らせを取り逃した画面（接続は生きている）。次の発言は断られるが、いまの停止の回数が返り、その次の発言は届く（codex-review 50f6c89）。"""
+        original_send, lost, sent = s.Client.send, [], []
+
+        async def lose_first_notice(client, **msg):
+            if msg.get("type") == "stopgen" and client.win == "testwindow001" and armed and not lost:
+                lost.append(msg["n"])
+                raise TimeoutError("知らせが届かなかった")
+            await original_send(client, **msg)
+
+        def herdr_sends(*args, **kwargs):
+            sent.append(args)
+            return {"error": {"code": "test", "message": "この試験では本物の herdr を呼ばない"}}
+
+        armed = False
+        with (patch.object(s.app.router, "lifespan_context", no_lifespan),
+              patch.object(s, "list_agents", return_value=[AGENT]),
+              patch.object(s, "jsonl_path", return_value=None),
+              patch.object(s, "read_prompt", return_value=""),
+              patch.object(s, "_herdr_gated", herdr_sends),
+              patch.object(s.Client, "send", lose_first_notice),
+              TestClient(s.app, base_url=HOST) as client):
+            with client.websocket_connect("/ws", headers=HEADERS) as first, client.websocket_connect("/ws", headers=HEADERS) as second:
+                for ws, win in ((first, "testwindow001"), (second, "testwindow002")):
+                    ws.send_json({"type": "hello", "win": win, "speaker": 0, "voice": False})
+                    known = receive(ws, "stopgen")["n"]
+                armed = True
+                second.send_json({"type": "stop", "n": 1})
+                receive(second, "stopped")
+                for _ in range(100):
+                    if lost:
+                        break
+                    s.time.sleep(0.02)
+                self.assertEqual(lost, [known + 1], "試験の前提: 1 つ目の画面は停止の知らせを取り逃した")
+
+                def read_to_mark(k):
+                    """目印（再生だけの停止）への返事までに届いたもの。返らない知らせを待ち続けない。"""
+                    first.send_json({"type": "stop", "scope": "talk", "n": k})
+                    seen = []
+                    while not seen or seen[-1]["type"] != "stopped":
+                        seen.append(first.receive_json())
+                    return seen
+
+                before, told = len(sent), []
+                first.send_json({"type": "begin", "pane": PANE, "sg": known, "b": 1})
+                first.send_json({"type": "text", "pane": PANE, "begin": 1, "speaker": 0, "text": "止める前に始めた指示"})
+                for k in range(100):
+                    told += [m["n"] for m in read_to_mark(k) if m["type"] == "stopgen"]
+                    if told:
+                        break
+                    s.time.sleep(0.02)
+                self.assertTrue(told, "断った発言の画面に、停止の回数が返らない")
+                self.assertEqual(told[-1], s.STOP_GEN["n"], "断った発言の画面に、いまの停止の回数が返る")
+                self.assertEqual(len(sent), before, "止める前に知っていた回数で始めた指示は送らない")
+                # 画面が受け取った回数で始めた次の発言は、停止をまたいだものとして断られない
+                first.send_json({"type": "begin", "pane": PANE, "sg": told[-1], "b": 2})
+                first.send_json({"type": "text", "pane": PANE, "begin": 2, "speaker": 0, "text": "次の指示"})
+                for _ in range(150):
+                    if len(sent) > before:
+                        break
+                    s.time.sleep(0.02)
+                self.assertGreater(len(sent), before, "追いついた画面の次の指示は送り始める")
+
+    def test_answer_refused_for_an_old_stop_count_returns_the_current_one(self):
+        """承認のボタンも、古い停止の回数なら断り、いまの回数を返す（取り逃した画面のボタンが断られ続けない。codex-review 50f6c89）。"""
+        with (patch.object(s.app.router, "lifespan_context", no_lifespan), patch.dict(s.STOP_GEN, n=7),
+              patch.object(s, "_herdr_gated") as herdr, TestClient(s.app, base_url=HOST) as client):
+            r = client.post("/api/answer", headers={**HEADERS, "origin": HOST},
+                            json={"pane": PANE, "key": "s1", "fp": "x", "choice": "allow", "sg": 6}).json()
+        self.assertEqual((r["ok"], r["reason"], r.get("stopgen")), (False, "stopped", 7))
+        herdr.assert_not_called()
+
     def test_uncertain_stop_warning_expires_after_sixty_seconds(self):
         with (patch.object(s.app.router, "lifespan_context", no_lifespan),
               patch.object(s, "UNSURE_UNTIL", {"t": 0.0}),

@@ -1020,9 +1020,12 @@ async function answer(pane, choice, n) {
   item.busy = true; el.querySelectorAll('button, input').forEach(b => { b.disabled = true; }); // 二重に送らない
   // 押したときの停止の回数（sg）を添える。本体は、押したあとに止めていたら送らない（停止が先に届いても。codex-review b743362）
   const sendBody = { pane: q.pane, key: q.key, fp: q.fp, choice, confirmed, sg: stopGen, ...(act ? { sfp: q.sfp, ...act } : {}) };
+  const ws0 = ws;
   let r; try { r = await (await fetch('/api/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(sendBody) })).json(); }
   catch { r = { ok: false, reason: 'unreachable' }; }
   item.busy = false; el.remove(); asks.delete(pane);
+  // 停止の知らせを取り逃していたら、断られた返事の回数で追いつく（押したときと同じ接続で、知っているより新しいときだけ。codex-review 50f6c89）
+  if (ws === ws0 && stopGen >= 0 && r.stopgen > stopGen) takeStopGen(r.stopgen);
   if (r.ok) { if (!act) answered[pane] = [q.fp, Date.now()]; sys(`${q.name} に「${r.said}」を送りました`); }
   else if (r.reason === 'unsure') sys(`⚠ ${q.name} への答えが届いたか確かめられませんでした（${r.why || '押し直す前に、セッションの画面を確かめてください'}）`); // 送れなかったとは言わない
   else sys(`⚠ ${q.name} に答えを送れませんでした: ` + (ANSWER_FAIL[r.reason] || r.reason) + (r.why ? `（${r.why}）` : ''));
@@ -2176,15 +2179,7 @@ function connect() {
       if (typeof m.b === 'number' && m.b === beginSeq && m.pg === PAGE && /送りました|考え中|聞き取り中/.test($('statusText').textContent)) { setStatus(['送信できませんでした', '送りました（返事は確かめられません）', '送れたか確かめられません'].includes(m.status) ? m.status : '送っていません'); face('idle'); }
     }
     else if (m.type === 'done') { serverDone = true; turnDone = true; if (!m.stopped && !playing && !queue.length) finishSpeaking(); loadAgents(); } // 止めて抜けた読み上げの終わりでは、停止の結果の表示を変えない
-    else if (m.type === 'stopgen') { // どこかの画面で止めた（発言を始めた合図に付ける）
-      // ほかの画面で止めたら、それより前に始めた、まだ送っていない録音は捨てる（止めたあとの次のタップで送らない。codex-review 8a47002）
-      if (typeof m.n === 'number' && stopGen >= 0 && m.n > stopGen) {
-        realStops++; // ほかの画面での停止（開いた直後の最初の回数の受け取りは数えない）
-        if (rec && rec.state === 'recording') { recStops++; stopRec(); setStatus('ほかの画面で止めたので、録音は送りません'); face('idle'); }
-      }
-      if (typeof m.n === 'number' && m.n !== stopGen) asks.forEach(item => { if (item.armed) disarm(item); }); // 止めたら、取り消しにくい問いの「もう一度押すと」を戻す（codex-review a5e9c68）
-      if (typeof m.n === 'number') stopGen = m.n;
-    }
+    else if (m.type === 'stopgen') takeStopGen(m.n); // どこかの画面で止めた（発言を始めた合図に付ける）
     else if (m.type === 'sync') { try { ev.target.send(JSON.stringify({ type: 'sync', n: m.n })); } catch {} } // 同期の合図はすぐ返す（本体は、これより前にこの画面が送ったもの（停止）を読み終えたと分かる）
     else if (m.type === 'stopped') { // 届いた印は、本体が止めたと返してから（codex-review 44b3c2e）
       // scope=talk: 話し始めるときに再生だけを止めた返事（表示は変えない）。n: 停止の番号。いまの発言を始める前の停止への返事なら、
@@ -2238,6 +2233,17 @@ let stopGen = -1;
 let agentGen = 0; // 話し相手を選び直した回数（利用者の選び直し）
 let realStops = 0; // ほかの画面を含む、本体から知らされた停止の数（最初の回数の受け取りは数えない）
 const UNSURE_STOP = '止めたか確かめられませんでした（止める前に送った操作が届いたか分かりません）。セッションの画面で確かめてください';
+// 本体から、いまの停止の回数を受け取った（止めたときの知らせ・名乗りへの返事・古い回数で断られたときの返事）
+function takeStopGen(n) {
+  if (typeof n !== 'number') return;
+  // ほかの画面で止めたら、それより前に始めた、まだ送っていない録音は捨てる（止めたあとの次のタップで送らない。codex-review 8a47002）
+  if (stopGen >= 0 && n > stopGen) {
+    realStops++; // ほかの画面での停止（開いた直後の最初の回数の受け取りは数えない）
+    if (rec && rec.state === 'recording') { recStops++; stopRec(); setStatus('ほかの画面で止めたので、録音は送りません'); face('idle'); }
+  }
+  if (n !== stopGen) asks.forEach(item => { if (item.armed) disarm(item); }); // 止めたら、取り消しにくい問いの「もう一度押すと」を戻す（codex-review a5e9c68）
+  stopGen = n;
+}
 function sendBegin(pane, hid) { const b = ++beginSeq; try { if (linked()) ws.send(JSON.stringify({ type: 'begin', b, pane, hid, sg: stopGen })); } catch {} return b; }
 async function startRec() {
   if (recPending) return;
@@ -2268,6 +2274,7 @@ async function startRecInner() {
   catch (e) { setSession('auto'); stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
   if (!linked()) { stream.getTracks().forEach(t => t.stop()); setSession('playback'); setStatus(UNREACHABLE); return; } // マイクの許可を待つ間に届かなくなった
   if (recStops !== stops0 || faceOn !== face0) { stream.getTracks().forEach(t => t.stop()); setSession('playback'); return; } // マイクの許可を待つ間に止めた・顔の表示を切り替えた
+  if (ws !== ws0) { stream.getTracks().forEach(t => t.stop()); setSession('playback'); setStatus('つなぎ直したので、録音を始めていません。もう一度押してください'); return; } // マイクの許可を待つ間につなぎ直した（前の接続で始めた発言は送れない。話し終えてから知らせない。codex-review 50f6c89）
   if (otherStopped()) { stream.getTracks().forEach(t => t.stop()); setSession('playback'); return; } // マイクの許可を待つ間に、ほかの画面で止めた（マイクを放す。codex-review 83aa65b）
   for (const m of ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4']) if (MediaRecorder.isTypeSupported(m)) { mime = m; break; }
   ext = mime.includes('mp4') ? 'mp4' : 'webm';

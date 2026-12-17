@@ -340,7 +340,7 @@ with sync_playwright() as pw:
             pg.goto(BASE + "/?face")
             pg.wait_for_function("document.getElementById('face').dataset.s === 'idle'", timeout=10000)
             pg.evaluate(PICK)  # この試験の環境にはハブが居ないので、録った声を送れる相手を選んでおく
-        pg.wait_for_function("!rec || rec.state === 'inactive'", timeout=5000)
+        pg.wait_for_function("(!rec || rec.state === 'inactive') && stopGen >= 0", timeout=5000)  # 開いた直後は、最初の停止の回数が届くまで録音を始めない
         pg.evaluate("window.__types.length = 0; startRec()")
         pg.wait_for_function("rec && rec.state === 'recording'", timeout=5000)
         pg.wait_for_timeout(1500)  # 短すぎて捨てられる長さ（2000 バイト未満）より長く録る
@@ -514,6 +514,36 @@ with sync_playwright() as pw:
     mic_status = pg.evaluate("document.getElementById('statusText').textContent.includes('ほかの画面で止めた')")
     pg.evaluate("() => { navigator.mediaDevices.getUserMedia = window.__gum; if (rec && rec.state === 'recording') stopRec(); }")
     check("録音: マイクの許可を待つ間にほかの画面で止めたら、録音を始めない", (mic_rec, mic_status), (False, True))
+    # マイクの許可を待つ間につなぎ直したら、録音を始めずにマイクを放し、録り直しを頼む（話し終えてから未送信と分かるのを防ぐ。codex-review 50f6c89）
+    pg.wait_for_timeout(600)
+    pg.evaluate("window.__tracks = []; window.__gum = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);"
+                " navigator.mediaDevices.getUserMedia = c => new Promise(r => { window.__grant = () => window.__gum(c).then(st => { window.__tracks = st.getTracks(); r(st); }); });"
+                " window.__ws0 = ws; window.__types.length = 0; startRec(); ws.close()")
+    pg.wait_for_function("ws !== window.__ws0 && linked() && stopGen >= 0", timeout=10000)
+    pg.wait_for_timeout(800)  # つなぎ直したあとの一覧の取り直しが終わってから
+    pg.evaluate(PICK)  # この試験ではハブが居ないので、取り直しで外れた話し相手を選び直す（相手が居ないときの案内で、確かめる文が上書きされる）
+    pg.evaluate("window.__grant()")
+    pg.wait_for_function("window.__tracks.length > 0", timeout=5000)
+    pg.wait_for_timeout(500)
+    again = (pg.evaluate("!!(rec && rec.state === 'recording')"), pg.evaluate("window.__tracks.every(t => t.readyState === 'ended')"),
+             pg.evaluate("document.getElementById('statusText').textContent.includes('つなぎ直した')"), pg.evaluate("recPending"))
+    pg.evaluate("() => { navigator.mediaDevices.getUserMedia = window.__gum; if (rec && rec.state === 'recording') stopRec(); }")
+    check("録音: マイクの許可を待つ間につなぎ直したら、録音を始めずにマイクを放し、録り直しを頼む", again, (False, True, True, False))
+    # 停止の知らせを取り逃した画面の承認のボタン: 断られた返事の回数で追いつき、次に押したときは新しい回数を添える。つなぎ直したあとに届いた古い返事の回数は使わない（codex-review 50f6c89）
+    pg.wait_for_timeout(600)
+    caught = pg.evaluate("""async () => {
+      const real = window.fetch, g0 = stopGen, ws0 = ws, sent = [];
+      const item = () => { const q = { pane: 'w9:ask', key: 'k', fp: 'f', name: '試験', risky: false }, el = document.createElement('div'); asks.set(q.pane, { q, el }); return [q.pane, el]; };
+      window.fetch = (u, o) => String(u).includes('/api/answer') ? (sent.push(JSON.parse(o.body).sg), Promise.resolve({ json: async () => ({ ok: false, reason: 'stopped', stopgen: g0 + 3 }) })) : real(u, o);
+      try {
+        item(); await answer('w9:ask', 'allow'); const after = stopGen;
+        item(); await answer('w9:ask', 'allow');
+        stopGen = g0; window.fetch = (u, o) => String(u).includes('/api/answer') ? (ws = { readyState: 1, send() {} }, Promise.resolve({ json: async () => ({ ok: false, reason: 'stopped', stopgen: g0 + 9 }) })) : real(u, o);
+        item(); await answer('w9:ask', 'allow'); const other = stopGen;
+        return [after - g0, sent.map(x => x - g0), other - g0];
+      } finally { window.fetch = real; ws = ws0; stopGen = g0; asks.delete('w9:ask'); }
+    }""")
+    check("承認のボタン: 古い停止の回数で断られたら、返ってきた回数で追いつく（別の接続になっていたら使わない）", caught, [3, [0, 3], 0])
     # 止めて抜けた読み上げの終わりの知らせでは、停止の結果の表示（確かめの頼み）を「話し終わりました」で上書きしない（codex-review 10a2010）
     pg.evaluate("setStatus('止めたか確かめられませんでした（試験）'); ws.onmessage({ data: JSON.stringify({ type: 'done', sentences: 0, stopped: true }), target: ws })")
     check("停止: 止めて抜けた読み上げの終わりでは、停止の結果の表示を変えない",
