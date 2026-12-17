@@ -1,6 +1,6 @@
 # Claude Security プラグインによる月 1 回の全体スキャン（手順の正本）
 
-正本: 管理側の `canonical/security-workflows/claude-security-monthly.md`（2026-11-05 v3.2）。各リポジトリの `docs/security-scan.md` はこれを写し、「このリポジトリの値」の 3 項目（対象ディレクトリ・effort・初回）だけをリポジトリ固有の値にする。
+正本: 管理側の `canonical/security-workflows/claude-security-monthly.md`（2026-12-17 v4.1）。各リポジトリの `docs/security-scan.md` はこれを写し、「このリポジトリの値」の 3 項目（対象ディレクトリ・effort・初回）だけをリポジトリ固有の値にする。
 
 ## 前提（1 回だけ）
 
@@ -19,9 +19,9 @@
 4. 管理側が集計して記録する
    - 所要・トークン・エージェント数: `~/.claude/projects/<作業木のパス>/<セッション>/workflows/wf_*.json` の `durationMs`・`totalTokens`・`agentCount`
    - 指摘: 作業木の `CLAUDE-SECURITY-<時刻>/`（RESULTS.md・.jsonl・.sarif）の severity 別件数。**commit しない**（`.gitignore` 済み）
-5. 指摘を 直す（Issue か PR）／仕様どおり／受容（Issue に理由）に振り分ける。Semgrep の週次と、public なら CodeQL とも突き合わせる。修正の提案（Suggest patches）は自動では当たらないので、人が読んでから PR にする
+5. 指摘を 直す（Issue か PR）／仕様どおり／受容（Issue に理由）に振り分ける。Semgrep の結果（public は週次、private は月 1 回の手動）と、public なら CodeQL とも突き合わせる。修正の提案（Suggest patches）は自動では当たらないので、人が読んでから PR にする
 
-## 受容する規則（5 本で共通。方針は正本で決める）
+## 受容する規則（対象のリポジトリで共通。方針は正本で決める）
 
 - Semgrep `uv-missing-dependency-cooldown`: 受容（2026-11-06）。`uv.lock` があれば版は固定済みで、cooldown が効くのはロックを作り直すときだけ。`pyproject.toml` を読まずに動くスクリプトは、この設定では守れない
 

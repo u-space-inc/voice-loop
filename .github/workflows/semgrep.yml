@@ -1,6 +1,7 @@
 name: semgrep
-# 正本: 設計ノートの assets/security-workflows/semgrep.yml（2026-11-05 v3.1）
-# 各リポジトリはこのファイルをそのまま写す（差分なし）。public/private の違いは job の出力で吸収する
+# 正本: 管理ハブの canonical/security-workflows/semgrep.yml（2026-12-17 v4.1）
+# 各リポジトリはこのファイルをそのまま写す。public/private の違いは job の出力で吸収する
+# 例外: private のリポジトリは下の schedule の 2 行を消す（週次をやめ、月 1 回 workflow_dispatch で回す）
 # actions は commit SHA、image は digest で固定（7 日ルール: 公開から 7 日未満の版は使わない）。更新は正本から
 on:
   schedule:
@@ -34,7 +35,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     container:
-      image: semgrep/semgrep:1.183.0@sha256:2e45517a85e13a9cca14a2a00df6bb48affd66b8ebfae1b0991cd57578362fb0   # 2026-10-29 公開
+      image: semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40   # 2026-12-09 公開
     permissions:
       contents: read
       security-events: write   # public の upload-sarif 用。private では使われない
@@ -45,7 +46,7 @@ jobs:
         with:
           persist-credentials: false   # push しない job なので token を残さない
       # LLM を使わない基準線。ソースは送られず、--metrics off で利用統計も送らない（--config auto は metrics を要するので使わない）
-      # 指摘があっても exit 0（--error を付けない）。schedule なので PR も塞がない
+      # 指摘があっても exit 0（--error を付けない）。定時か手動なので PR も塞がない
       - run: semgrep scan --config p/ci --sarif --output semgrep.sarif --metrics off
       # 落ちない代わりに、件数を run の要約に出して目に入るようにする
       - run: |
@@ -59,7 +60,7 @@ jobs:
           path: semgrep.sarif
           retention-days: 90
       - if: needs.visibility.outputs.private == 'false'
-        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1（7 日ルール: 2026-10-21 公開）
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6（7 日ルール: 2026-12-09 公開）
         with:
           sarif_file: semgrep.sarif
           category: semgrep
