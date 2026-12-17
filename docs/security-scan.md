@@ -21,6 +21,12 @@
    - 指摘: 作業木の `CLAUDE-SECURITY-<時刻>/`（RESULTS.md・.jsonl・.sarif）の severity 別件数。**commit しない**（`.gitignore` 済み）
 5. 指摘を 直す（Issue か PR）／仕様どおり／受容（Issue に理由）に振り分ける。Semgrep の結果（public は週次、private は月 1 回の手動）と、public なら CodeQL とも突き合わせる。修正の提案（Suggest patches）は自動では当たらないので、人が読んでから PR にする
 
+## Semgrep の月次（private のリポジトリ）
+
+- private のリポジトリは Semgrep を週次で回さない（`semgrep.yml` の schedule を外している）。管理側が月次の作業（第 1 週）で、既定ブランチに対して `gh workflow run semgrep.yml --ref <既定ブランチ>` を回す。結果は run の artifact（SARIF、90 日）で、上の手順 5 の突き合わせに使う
+- 回し忘れは、管理側の見張りの点検（「Semgrep の週次・月次」）が知らせる。private は 35 日以内に成功が無ければ「注意」になる
+- public のリポジトリは週次のまま（結果は code scanning）
+
 ## 受容する規則（対象のリポジトリで共通。方針は正本で決める）
 
 - Semgrep `uv-missing-dependency-cooldown`: 受容（2026-11-06）。`uv.lock` があれば版は固定済みで、cooldown が効くのはロックを作り直すときだけ。`pyproject.toml` を読まずに動くスクリプトは、この設定では守れない

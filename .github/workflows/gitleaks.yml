@@ -28,21 +28,28 @@ jobs:
           echo "${SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
       # この push で増えた commit だけを見る（過去の commit は見ない）。新しい枝や force push で前の先端が無いときは、既定ブランチに無い commit を見る
+      # 既定ブランチそのものの前の先端が無い（force push など）ときは、範囲を決められないので失敗にする（空の範囲で合格にしない）
+      # --diff-merges=first-parent: マージコミットでだけ足された行（競合の解消など）も見る。git log -p の既定ではマージの差分が出ない
       # 規則はリポジトリの .gitleaks.toml があればそれ、無ければ gitleaks の既定（手元のフックと同じ）。行末の「# gitleaks:allow」も効く
       # --redact: 見つけた値はログに出さない（public のリポジトリでは、ログは誰でも読める）
       - name: この push の commit を見る
         env:
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
+          REF: ${{ github.ref }}
           DEFAULT: ${{ github.event.repository.default_branch }}
         run: |
           if [ -n "$BEFORE" ] && [ -n "${BEFORE//0/}" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
             range="${BEFORE}..${AFTER}"
+          elif [ "$REF" = "refs/heads/${DEFAULT}" ]; then
+            echo "## gitleaks: 既定ブランチの前の先端（${BEFORE}）が取れず、見る範囲を決められません（force push など）。手元で gitleaks git を全履歴にかけて確かめる" >> "$GITHUB_STEP_SUMMARY"
+            echo "既定ブランチの前の先端が取れないので失敗にします"
+            exit 1
           else
             range="${AFTER} --not origin/${DEFAULT}"
           fi
           echo "見る範囲: ${range}"
-          if ! "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 -v --log-opts="${range}" .; then
+          if ! "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 -v --log-opts="--diff-merges=first-parent ${range}" .; then
             {
               echo "## gitleaks: 秘密の値の形が見つかりました（または検査の失敗。理由はログ）"
               echo "push した時点で外に出たものとして扱い、まず鍵を失効・作り直す。履歴から消しても、出たことは取り消せない"
