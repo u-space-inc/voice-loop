@@ -1,0 +1,60 @@
+name: gitleaks
+# 正本: 管理ハブの canonical/security-workflows/gitleaks.yml（2026-12-17 v4.1）
+# 各リポジトリはこのファイルをそのまま写す（差分なし）。更新は正本から
+# 手元の pre-commit（gitleaks、入っていない端末では止めない作り）をすり抜けた commit を、push のたびに GitHub 側でもう一度見る。
+# 対象は、ほかの端末・GitHub の画面・フックの無い clone からの commit と、フックを飛ばした commit
+# 道具は配布元の tarball を sha256 で固定する（7 日ルール: 公開から 7 日未満の版は使わない）
+on:
+  push:
+    branches: ["**"]   # 枝の push だけ（タグは見ない）
+permissions:
+  contents: read
+jobs:
+  gitleaks:
+    if: github.event.deleted != true   # 枝の削除では見るものが無い
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0               # 前の先端との差を取るため、履歴をすべて取る
+          persist-credentials: false   # push しない job なので token を残さない
+      - name: gitleaks を入れる
+        env:
+          VERSION: 8.30.1   # 2026-03-21 公開
+          SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb   # gitleaks_8.30.1_linux_x64.tar.gz
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_linux_x64.tar.gz"
+          echo "${SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+      # この push で増えた commit だけを見る（過去の commit は見ない）。新しい枝や force push で前の先端が無いときは、既定ブランチに無い commit を見る
+      # 既定ブランチそのものの前の先端が無い（force push など）ときは、範囲を決められないので失敗にする（空の範囲で合格にしない）
+      # --diff-merges=remerge: マージコミットでだけ足された行（競合の解消など）も見る。git log -p の既定ではマージの差分が出ない。
+      #   first-parent にしないのは、作業の枝に既定ブランチをマージして取り込むと、既定ブランチにもともとある行まで足された行として見直すため
+      # 規則はリポジトリの .gitleaks.toml があればそれ、無ければ gitleaks の既定（手元のフックと同じ）。行末の「# gitleaks:allow」も効く
+      # --redact: 見つけた値はログに出さない（public のリポジトリでは、ログは誰でも読める）
+      - name: この push の commit を見る
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          DEFAULT: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -n "$BEFORE" ] && [ -n "${BEFORE//0/}" ] && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            range="${BEFORE}..${AFTER}"
+          elif [ "$REF" = "refs/heads/${DEFAULT}" ]; then
+            echo "## gitleaks: 既定ブランチの前の先端（${BEFORE}）が取れず、見る範囲を決められません（force push など）。手元で gitleaks git --redact --log-opts=\"--all --diff-merges=remerge\" . で全履歴を確かめる" >> "$GITHUB_STEP_SUMMARY"
+            echo "既定ブランチの前の先端が取れないので失敗にします"
+            exit 1
+          else
+            range="${AFTER} --not origin/${DEFAULT}"
+          fi
+          echo "見る範囲: ${range}"
+          if ! "$RUNNER_TEMP/gitleaks" git --redact --no-banner --exit-code 1 -v --log-opts="--diff-merges=remerge ${range}" .; then
+            {
+              echo "## gitleaks: 秘密の値の形が見つかりました（または検査の失敗。理由はログ）"
+              echo "push した時点で外に出たものとして扱い、まず鍵を失効・作り直す。履歴から消しても、出たことは取り消せない"
+              echo "誤検知と確かめた行だけ、行末に # gitleaks:allow を付ける"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi

@@ -1,5 +1,5 @@
 name: security-review
-# 正本: 設計ノートの assets/security-workflows/security-review.yml（2026-11-12 v4）
+# 正本: 管理ハブの canonical/security-workflows/security-review.yml（2026-12-17 v4.1）
 # 各リポジトリはこのファイルをそのまま写す。許される差分は if の base.ref の行だけ（下の注記）
 # actions は commit SHA で固定（版の札は書き換えられうる。OAuth の鍵を渡す action はとくに）。更新は正本から
 # job「security-review」は既定ブランチの必須のチェック。指摘があれば失敗し、指摘が残ったままではマージできない
@@ -48,7 +48,7 @@ jobs:
       # 比較の基準は既定ブランチ。宛て先が既定ブランチと違う hotfix でも、昇格がマージコミットなら差分は hotfix 分だけになる（昇格を squash に変えるとずれる）
       - run: git remote set-head origin -a
       - id: review
-        uses: anthropics/claude-code-action@d70510b174a1244958df0b03166a54912811f3e6 # v1.0.264（7 日ルール: 2026-10-27 公開）
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296（7 日ルール: 2026-12-05 公開）
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           # GitHub の操作はこのジョブの権限に絞る。Claude の App のトークンは contents: write を持つので使わない
@@ -65,7 +65,10 @@ jobs:
             3. 本人の判断が無いもの・迷うものは、マージせずに本人に聞く
             ---
             最後に、構造化した結果を返してください。completed はレビューを最後まで終えたか、findings は投稿した指摘の数です。
+          # --permission-mode default: v1.0.273 から既定が auto mode になり、--allowedTools が厳密な一覧でなくなった（prompt の run はファイルも書ける）。
+          # このレビューは読むこととコメントだけに絞るので、前の扱いに戻す
           claude_args: >-
+            --permission-mode default
             --allowedTools "Bash(gh pr comment ${{ github.event.pull_request.number }} --body-file - --:*),Bash(gh pr diff:*),Bash(git diff:*),Bash(git log:*),Bash(git status:*)"
             --max-turns 30
             --json-schema '{"type":"object","properties":{"completed":{"type":"boolean"},"findings":{"type":"integer","minimum":0}},"required":["completed","findings"],"additionalProperties":false}'
